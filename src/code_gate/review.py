@@ -9,6 +9,7 @@ that is run or the server the code is sent to.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import stat
@@ -30,6 +31,9 @@ _MODEL_NUMBERS = {"timeout": 3600, "max_lines": 5000, "max_findings": 50}
 _KNOWN_KEYS = {"disable", "limits", "hook", "model", "allow_remote"}
 # Rules that fire on many lines of one file are reported once.
 _ONCE_PER_FILE = {"print-instead-of-log", "any-type", "stack-trace-printed"}
+# Files the hook does not check: throwaway files nobody keeps. A plain entry is a folder (the file is in it
+# or below it); an entry with `*` is a pattern for the whole path. `hook.skip_paths` replaces this list.
+SKIP_PATHS = ("/tmp", "/private/tmp", "~/.claude/handoffs", "*/claude-*/*/scratchpad/*")
 
 
 def user_config_path() -> Path:
@@ -51,7 +55,9 @@ class Config:
     limits: dict[str, int] = field(default_factory=lambda: dict(checks_common.LIMITS))
     model: dict = field(default_factory=dict)
     block_on: str = "high"
-    report_from: str = "medium"
+    # The hook shows only what blocks; `code-gate check`, /code-gate:review and the MCP tools show everything.
+    report_from: str = "high"
+    skip_paths: tuple[str, ...] = SKIP_PATHS
     warnings: list[str] = field(default_factory=list)
 
     @classmethod
@@ -139,6 +145,31 @@ class Config:
                 self.report_from = hook["report_from"]
             else:
                 warn("`hook.report_from` must be high, medium or low; ignored")
+        if "skip_paths" in hook:
+            paths = hook["skip_paths"]
+            if isinstance(paths, list) and all(isinstance(entry, str) and entry for entry in paths):
+                self.skip_paths = tuple(paths)
+            else:
+                warn("`hook.skip_paths` must be a list of folders or patterns; ignored")
+
+    def skips(self, path: str) -> bool:
+        """True when the hook should leave this file alone: it is under a scratch folder."""
+        seen = {os.path.abspath(path)}
+        try:
+            seen.add(os.path.realpath(path))
+        except (OSError, ValueError):
+            pass
+        for entry in self.skip_paths:
+            entry = os.path.expanduser(entry)
+            if "*" in entry:
+                if any(fnmatch.fnmatchcase(candidate, entry) for candidate in seen):
+                    return True
+                continue
+            folders = {os.path.abspath(entry).rstrip(os.sep) or os.sep, os.path.realpath(entry).rstrip(os.sep) or os.sep}
+            for candidate in seen:
+                if any(candidate == folder or candidate.startswith(folder.rstrip(os.sep) + os.sep) for folder in folders):
+                    return True
+        return False
 
     def _apply_model(self, data: dict, trusted: bool, warn) -> list[str]:
         """Returns the names of the settings that were ignored because the file is not trusted."""

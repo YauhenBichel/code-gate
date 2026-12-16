@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+The hook says less, and only what matters for the edit just made.
+
+- The hook does not check files under a scratch folder: `/tmp`, `/private/tmp`, a Claude scratchpad
+  (`*/claude-*/*/scratchpad/*`) and `~/.claude/handoffs`. The new `hook.skip_paths` setting replaces the list;
+  `[]` checks everything.
+- `hook.report_from` is `high` by default (was `medium`), so the hook speaks only when an edit must be fixed.
+  `code-gate check`, `/code-gate:review` and the MCP tools still show every finding.
+- When the hook shows findings it adds one line on what it left out, for example
+  `code-gate: 1 shown (3 medium hidden: run /code-gate:review to see them)`.
+
 ## 0.1.1
 
 No change in the checks. The version is raised so that Claude Code replaces a plugin copy installed before
