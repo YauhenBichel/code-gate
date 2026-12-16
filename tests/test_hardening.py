@@ -33,6 +33,10 @@ def setUpModule():
     for name in ("XDG_CONFIG_HOME", "CODE_GATE_CONFIG"):
         _SAVED[name] = os.environ.pop(name, None)
     os.environ["XDG_CONFIG_HOME"] = _HOME.name
+    # Tests write their files to the temp folder, which the hook skips by default; check it here.
+    os.makedirs(os.path.join(_HOME.name, "code-gate"))
+    with open(os.path.join(_HOME.name, "code-gate", "config.json"), "w", encoding="utf-8") as handle:
+        json.dump({"hook": {"skip_paths": []}}, handle)
 
 
 def tearDownModule():

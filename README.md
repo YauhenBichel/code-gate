@@ -64,8 +64,10 @@ not a replacement for semgrep, a type checker or a human review (see Limits).
 ## What it does
 
 1. **On every edit** (a `PostToolUse` hook on Edit and Write) it runs static checks on the file, in a few
-   milliseconds. A `high` finding blocks: Claude is told what is wrong and must fix it. A `medium` finding is
-   passed to Claude as a note. `low` findings are not shown by the hook.
+   milliseconds. A `high` finding blocks: Claude is told what is wrong and must fix it. `medium` and `low`
+   findings are not shown by the hook; one line says how many were left out ("1 shown (3 medium hidden: run
+   /code-gate:review to see them)"). Files under a scratch folder (`/tmp`, `/private/tmp`, a Claude scratchpad,
+   `~/.claude/handoffs`) are not checked at all.
 2. **On request** (`/code-gate:review`, the MCP tools, or `--deep`) it also asks a local model for what static
    checks cannot see: a function doing several jobs, a wrong container, a worse complexity than needed.
 
@@ -162,7 +164,7 @@ repository, so it is written by whoever wrote the repository. It can tune the ch
 {
   "disable": ["print-instead-of-log"],
   "limits": {"function_lines": 80},
-  "hook": {"block_on": "high", "report_from": "medium"},
+  "hook": {"block_on": "high", "report_from": "medium", "skip_paths": ["/tmp", "*/generated/*"]},
   "model": {"enabled": true, "timeout": 300, "max_lines": 400, "max_findings": 8}
 }
 ```
@@ -172,7 +174,13 @@ not choose a program to run on your machine or a server to send your code to. Su
 warning names them. A settings file with a wrong type or an unknown key is also a warning, not a failure: the
 bad value is left at its default and the checks run.
 
-`block_on` can be `never`. To silence one line, put `code-gate: ignore[rule]` in a comment on it or on the line above.
+`block_on` can be `never`. `report_from` is `high` by default, so the hook speaks only when an edit must be
+fixed; set it to `medium` to see the notes after every edit. `code-gate check`, `/code-gate:review` and the MCP
+tools always show every finding. `skip_paths` lists the folders (or `*` patterns for the whole path) the hook
+does not check; it replaces the default list, which is `/tmp`, `/private/tmp`, `~/.claude/handoffs` and
+`*/claude-*/*/scratchpad/*`, so set `[]` to check everything.
+
+To silence one line, put `code-gate: ignore[rule]` in a comment on it or on the line above.
 
 ## Limits
 

@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 from code_gate import __version__, hook, judge, mcp  # noqa: E402
 from code_gate.__main__ import main  # noqa: E402
 from code_gate.review import Config, review_file, review_text  # noqa: E402
+from code_gate.finding import Finding  # noqa: E402
 from code_gate.rules import RULES  # noqa: E402
 from code_gate.source import Source, blank  # noqa: E402
 
@@ -29,6 +30,10 @@ def setUpModule():
     for name in ("XDG_CONFIG_HOME", "CODE_GATE_CONFIG"):
         _SAVED[name] = os.environ.pop(name, None)
     os.environ["XDG_CONFIG_HOME"] = _HOME.name
+    # Tests write their files to the temp folder, which the hook skips by default; check it here.
+    os.makedirs(os.path.join(_HOME.name, "code-gate"))
+    with open(os.path.join(_HOME.name, "code-gate", "config.json"), "w", encoding="utf-8") as handle:
+        json.dump({"hook": {"skip_paths": []}}, handle)
 
 
 def tearDownModule():
@@ -253,20 +258,84 @@ class Hook(unittest.TestCase):
         self.assertIn("hardcoded-secret", out["reason"])
         self.assertNotIn("sk-live", out["reason"])
 
-    def test_medium_is_context_only(self):
+    def write_file(self, folder: str, name: str, text: str) -> str:
+        path = os.path.join(folder, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def test_medium_is_hidden_by_default(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "a.py")
-            with open(path, "w", encoding="utf-8") as handle:
-                handle.write("def f(items=[]):\n    return items\n")
+            path = self.write_file(folder, "a.py", "def f(items=[]):\n    return items\n")
+            self.assertEqual(self.run_hook({"tool_name": "Edit", "tool_input": {"file_path": path}}), {})
+
+    def test_medium_is_context_only_when_asked_for(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.write_file(folder, ".code-gate.json", json.dumps({"hook": {"report_from": "medium"}}))
+            path = self.write_file(folder, "a.py", "def f(items=[]):\n    return items\n")
             out = self.run_hook({"tool_name": "Edit", "tool_input": {"file_path": path}})
         self.assertNotIn("decision", out)
         self.assertIn("mutable-default", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_block_says_what_was_hidden(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_file(folder, "a.py", "import os\n\n\ndef f(name, items=[]):\n    os.system('rm ' + name)\n")
+            out = self.run_hook({"tool_name": "Write", "tool_input": {"file_path": path}})
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("shell-injection", out["reason"])
+        self.assertNotIn("mutable-default", out["reason"])
+        self.assertRegex(out["reason"], r"code-gate: \d+ shown \(\d+ medium[^)]* hidden: run /code-gate:review")
+
+    def test_scratch_folders_are_skipped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.write_file(folder, ".code-gate.json", json.dumps({"hook": {"skip_paths": [folder]}}))
+            path = self.write_file(folder, "a.py", "import os\nos.system('rm ' + name)\n")
+            self.assertEqual(self.run_hook({"tool_name": "Write", "tool_input": {"file_path": path}}), {})
+            # The explicit check still reviews it.
+            self.assertTrue(review_file(path).findings)
 
     def test_quiet_cases(self):
         self.assertEqual(self.run_hook({"tool_input": {"file_path": fixture("good.py")}}), {})
         self.assertEqual(self.run_hook({"tool_input": {"file_path": "/no/such/file.py"}}), {})
         self.assertEqual(self.run_hook({}), {})
         self.assertEqual(self.run_hook("not json"), {})
+
+
+class HookJudgement(unittest.TestCase):
+    """What the hook leaves out by default, and the one line that says so."""
+
+    def test_default_skip_paths(self):
+        config = Config()
+        for path in ("/tmp/a.py", "/private/tmp/x/b.py", "/x/claude-501/-proj/1234/scratchpad/c.py",
+                     os.path.expanduser("~/.claude/handoffs/note.py")):
+            self.assertTrue(config.skips(path), path)
+        for path in ("/srv/app/tmp/a.py", "/tmpfoo/a.py", "/x/scratchpad/a.py", "/x/claude-501/a.py"):
+            self.assertFalse(config.skips(path), path)
+
+    def test_skip_paths_setting(self):
+        config = Config()
+        config.apply({"hook": {"skip_paths": ["/work/gen", "*/build/*"]}})
+        self.assertEqual(config.warnings, [])
+        self.assertTrue(config.skips("/work/gen/a.py"))
+        self.assertTrue(config.skips("/repo/build/out.py"))
+        self.assertFalse(config.skips("/tmp/a.py"))  # the list replaces the defaults
+        for wrong in (5, "/tmp", [1], [""]):
+            config = Config()
+            config.apply({"hook": {"skip_paths": wrong}})
+            self.assertIn("skip_paths", " ".join(config.warnings), wrong)
+            self.assertEqual(config.skip_paths, Config().skip_paths)
+
+    def test_hook_reports_from_high_by_default(self):
+        self.assertEqual(Config().report_from, "high")
+
+    def test_summary(self):
+        high = Finding("security", "eval", "high", 1, "m")
+        medium = [Finding("design", "deep-nesting", "medium", n, "m") for n in (2, 3)]
+        low = Finding("smell", "magic-number", "low", 4, "m")
+        self.assertEqual(hook.summary([high], [high]), "")
+        line = hook.summary([high], [high, *medium, low])
+        self.assertIn("1 shown (2 medium, 1 low hidden", line)
+        self.assertNotIn("high,", line)
 
 
 class Mcp(unittest.TestCase):
